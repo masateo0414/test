@@ -131,15 +131,26 @@ def addJosu(age):
 def load_achievements():
     """起動時にスプシから全ユーザーの実績を読み込む"""
     global user_achievements
+    user_achievements = {}
     records = ws_slot.get_all_records()
+
     for row in records:
-        uid = int(row["user_id"])
-        ids = (
-            set(row["unlocked_ids"].split(","))
-            if row.get("unlocked_ids")
-            else set()
-        )
-        user_achievements[uid] = ids
+        raw_uid = str(row.get("user_id", "")).strip()
+
+        # 空文字や数字以外の行（空行など）は安全にスキップ
+        if not raw_uid.isdigit():
+            continue
+
+        uid = int(raw_uid)
+        raw_val = str(row.get("unlocked_ids", ""))
+        ids = set(x.strip() for x in raw_val.split(",") if x.strip())
+
+        # 重複行対策：実績数が多い方を優先して保持
+        if uid in user_achievements:
+            if len(ids) > len(user_achievements[uid]):
+                user_achievements[uid] = ids
+        else:
+            user_achievements[uid] = ids
 
 
 def save_achievement(user_id, user_name, p_id):
@@ -1455,16 +1466,22 @@ async def slot_reload(ctx):
 # // MARK: test
 # !!login_listreset
 @bot.command()
-async def login_reset(ctx):
-    worksheet = workbook.worksheet("login")
-    worksheet.batch_clear(["A:B"])
+async def daily_reset(ctx):
+    async with ctx.typing():  # 処理中に「Botが入力中...」を表示
+        try:
+            await execute_daily_reset(trigger_user_id=ctx.author.id)
 
-    embed = discord.Embed(title=":gear:DEBUG: LOGIN RESET",
-                        description=f"ログインボーナスの取得状況をリセットしました\n"
-                        f"(実行者: <@{ctx.author.id}>)",
-                        color=0xdddddd)
-        
-    await ctx.send(embed=embed)
+            embed = discord.Embed(
+                title=":gear:DEBUG: MANUAL DAILY RESET",
+                description=(
+                    "日付更新時の処理を実行しました\n"
+                    f"(実行者: <@{ctx.author.id}>)"
+                ),
+                color=0xDDDDDD,
+            )
+            await ctx.send(embed=embed)
+        except Exception as e:
+            await ctx.send(f"手動更新中にエラーが発生しました: `{e}`")
 
 #test~
 # @bot.command()
@@ -1700,78 +1717,85 @@ MIDNIGHT = datetime.time(hour=0, minute=0, second=0, tzinfo=JST)
 
 
 # // MARK: 0:00_loop
+# // MARK: 共通の更新処理関数
+async def execute_daily_reset(trigger_user_id=None):
+    """日付更新処理の本体（自動ループ・手動コマンドから共通で呼び出し）"""
+    dt_now = datetime.datetime.now(JST)
+    todate = dt_now.strftime("%Y/%m/%d")
+    today_mmdd = dt_now.strftime("%m%d")
+    toyear = dt_now.year
+
+    ch_test = bot.get_channel(ch_test_id)
+    ch_normal = bot.get_channel(1133837604991811665)
+    ch_an = bot.get_channel(1329405973588086826)
+
+    # 1. login reset
+    if ch_test:
+        msg = f"{todate}こうしんおっけー！！"
+        if trigger_user_id:
+            msg += f" (手動実行: <@{trigger_user_id}>)"
+        await ch_test.send(msg)
+
+    ws_login = workbook.worksheet("login")
+    ws_login.batch_clear(["A:B"])
+
+    # 2. birthday reminder
+    ws_birth = workbook.worksheet("birth")
+    all_birth_rows = ws_birth.get_all_values()
+
+    for row in all_birth_rows:
+        if len(row) < 3:
+            continue
+        birth_userid = row[0]
+        b_date_str = row[2]
+
+        if today_mmdd == b_date_str[-4:]:
+            birth_year = b_date_str[:4]
+            if birth_year == "0000":
+                embed = discord.Embed(
+                    title=":birthday:BIRTHDAY REMINDER",
+                    description=(
+                        f"## {todate}\n# <@{birth_userid}>\n# "
+                        ":confetti_ball:HAPPY BIRTHDAY!!:tada:"
+                    ),
+                    color=0xFF6000,
+                )
+            else:
+                age = toyear - int(birth_year)
+                embed = discord.Embed(
+                    title=":birthday:BIRTHDAY REMINDER",
+                    description=(
+                        f"## {todate}\n# <@{birth_userid}>\n# "
+                        f":confetti_ball:HAPPY {addJosu(age)} BIRTHDAY!!:tada:"
+                    ),
+                    color=0xFF6000,
+                )
+
+            if ch_normal:
+                await ch_normal.send(embed=embed)
+
+    # 3. 3days chat
+    ws_3ch = workbook.worksheet("3ch")
+    flag_3ch = ws_3ch.acell("D1").value
+
+    if flag_3ch == "DERU":
+        embed = embed_3ch()
+        if ch_an:
+            await ch_an.send(embed=embed)
+        ws_3ch.update_acell("D1", "DENAI2")
+    elif flag_3ch == "DENAI2":
+        ws_3ch.update_acell("D1", "DENAI1")
+    elif flag_3ch == "DENAI1":
+        ws_3ch.update_acell("D1", "DERU")
+
+# ここで実行
 @tasks.loop(time=MIDNIGHT)
 async def daily_reset_task():
     try:
-        dt_now = datetime.datetime.now(JST)
-        todate = dt_now.strftime("%Y/%m/%d")
-        today_mmdd = dt_now.strftime("%m%d")
-        toyear = dt_now.year
-
-        ch_test = bot.get_channel(ch_test_id)
-        ch_normal = bot.get_channel(1133837604991811665)  # ノーマル雑談
-        ch_an = bot.get_channel(1329405973588086826)  # の、案
-
-        print(f"[00:00 EVENT] {todate} の更新処理を開始します")
-
-        # 1. login reset
-        if ch_test:
-            await ch_test.send(f"{todate}こうしんおっけー！！")
-        ws_login = workbook.worksheet("login")
-        ws_login.batch_clear(["A:B"])
-
-        # 2. birthday (get_all_values で一括取得してAPI制限を回避)
-        ws_birth = workbook.worksheet("birth")
-        all_birth_rows = ws_birth.get_all_values()
-
-        for row in all_birth_rows:
-            if len(row) < 3:
-                continue
-            birth_userid = row[0]  # 1列目: UserID
-            b_date_str = row[2]  # 3列目: YYYYMMDD
-
-            if today_mmdd == b_date_str[-4:]:
-                birth_year = b_date_str[:4]
-
-                if birth_year == "0000":
-                    embed = discord.Embed(
-                        title=":birthday:BIRTHDAY REMINDER",
-                        description=(
-                            f"## {todate}\n# <@{birth_userid}>\n# "
-                            ":confetti_ball:HAPPY BIRTHDAY!!:tada:"
-                        ),
-                        color=0xFF6000,
-                    )
-                else:
-                    age = toyear - int(birth_year)
-                    embed = discord.Embed(
-                        title=":birthday:BIRTHDAY REMINDER",
-                        description=(
-                            f"## {todate}\n# <@{birth_userid}>\n# "
-                            f":confetti_ball:HAPPY {addJosu(age)} BIRTHDAY!!:tada:"
-                        ),
-                        color=0xFF6000,
-                    )
-
-                if ch_normal:
-                    await ch_normal.send(embed=embed)
-
-        # 3. 3days chat
-        ws_3ch = workbook.worksheet("3ch")
-        flag_3ch = ws_3ch.acell("D1").value
-
-        if flag_3ch == "DERU":
-            embed = embed_3ch()
-            if ch_an:
-                await ch_an.send(embed=embed)
-            ws_3ch.update_acell("D1", "DENAI2")
-        elif flag_3ch == "DENAI2":
-            ws_3ch.update_acell("D1", "DENAI1")
-        elif flag_3ch == "DENAI1":
-            ws_3ch.update_acell("D1", "DERU")
-
+        print("[00:00 EVENT] 自動更新処理を開始します", flush=True)
+        await execute_daily_reset()
     except Exception as e:
-        print(f"0時更新処理 エラー発生: {e}")
+        print(f"0時更新処理 エラー発生: {e}", flush=True)
 
 
 # // MARK: 10sec_loop
