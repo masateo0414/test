@@ -1483,6 +1483,108 @@ async def daily_reset(ctx):
         except Exception as e:
             await ctx.send(f"手動更新中にエラーが発生しました: `{e}`")
 
+# !!sync_3ch_authors
+@bot.command()
+async def sync_3ch_authors(ctx):
+    """3days chatの過去ログを遡り、【】の有無に関わらず発案者を特定してスプシ（B列・C列）に書き込む"""
+    async with ctx.typing():
+        try:
+            ws_3ch = workbook.worksheet("3ch")
+
+            # A列（案一覧）を取得
+            an_list = ws_3ch.col_values(1)
+            if not an_list:
+                await ctx.send("スプシに案が存在しませんでした。")
+                return
+
+            # スプシの案テキストをキーにした辞書マップを作成
+            # map_data[クリーンテキスト] = [行番号のリスト]
+            an_map = {}
+            for index, title in enumerate(an_list):
+                if not title:
+                    continue
+                clean_title = title.strip()
+                if clean_title not in an_map:
+                    an_map[clean_title] = []
+                an_map[clean_title].append(index + 1)  # 1-indexed
+
+            target_ch = bot.get_channel(1329405973588086826)
+            if not target_ch:
+                await ctx.send("❌ 対象チャンネルが見つかりませんでした。")
+                return
+
+            await ctx.send(
+                "🔍 過去ログの解析と照合を開始します（【】なしメッセージも含む）..."
+            )
+
+            matched_count = 0
+            updates = []  # スプシ書き込み用バッチデータ
+
+            # 過去ログを古い順に全件ループ
+            async for msg in target_ch.history(limit=None, oldest_first=True):
+                # Bot自身の投稿やコマンド実行メッセージは除外
+                if msg.author.bot:
+                    continue
+
+                raw_content = msg.content.strip()
+                if not raw_content:
+                    continue
+
+                # 1. 【】で囲まれている場合の中身抽出
+                if raw_content.startswith("【") and raw_content.endswith("】"):
+                    extracted_text = raw_content.strip("【】").strip()
+                else:
+                    extracted_text = raw_content
+
+                # 2. 照合対象の候補（抽出テキスト、生テキスト）
+                candidates = [extracted_text, raw_content]
+
+                matched_title = None
+                # an_map のキー（スプシ側の案）と一致するか判定
+                for cand in candidates:
+                    if cand in an_map and len(an_map[cand]) > 0:
+                        matched_title = cand
+                        break
+
+                # 3. もし完全一致しなかった場合、メッセージ内に案の文章が含まれているか（部分一致）
+                if not matched_title:
+                    for registered_title in list(an_map.keys()):
+                        if len(an_map[registered_title]) > 0:
+                            # 投稿メッセージ内にスプシのタイトルが含まれているか
+                            if (
+                                registered_title in raw_content
+                                or registered_title in extracted_text
+                            ):
+                                matched_title = registered_title
+                                break
+
+                # 一致した案が見つかった場合
+                if matched_title:
+                    row_num = an_map[matched_title].pop(0)  # 古い行から順に消費
+
+                    author_name = msg.author.display_name
+                    author_id = str(msg.author.id)
+
+                    updates.append({
+                        "range": f"B{row_num}:C{row_num}",
+                        "values": [[author_name, author_id]],
+                    })
+                    matched_count += 1
+
+            # スプレッドシートへ一括書き込み
+            if updates:
+                ws_3ch.batch_update(updates)
+                await ctx.send(
+                    f"✅ 照合完了！ **{matched_count} 件** の発案者を特定し、スプシ（B列:名前 / C列:ID）に補完しました！"
+                )
+            else:
+                await ctx.send(
+                    "⚠️ 過去ログから一致する案が見つかりませんでした。"
+                )
+
+        except Exception as e:
+            await ctx.send(f"❌ 紐付け処理中にエラーが発生しました: `{e}`")
+
 #test~
 # @bot.command()
 # async def dbTest(ctx):
@@ -1616,13 +1718,22 @@ async def on_message(message):
 
 
     # 4 : 3日チャンネル案追加
-    if message.channel.id == 1329405973588086826: # の、案　のID
+    if message.channel.id == 1329405973588086826:  # 対象チャンネルID
         if message.content.startswith("【") and message.content.endswith("】"):
-            an = message.content.strip("【】")
+            an = message.content.strip("【】").strip()
             ws_3ch = workbook.worksheet("3ch")
-            an_list = ws_3ch.col_values(1)
 
-            ws_3ch.update_cell(len(an_list)+1, 1, an)
+            # A列（案一覧）を取得して次の行番号を特定
+            an_list = ws_3ch.col_values(1)
+            next_row = len(an_list) + 1
+
+            author_name = message.author.display_name
+            author_id = str(message.author.id)
+
+            # A列: 案タイトル, B列: 表示名, C列: ユーザーID を一括追加
+            ws_3ch.update(
+                f"A{next_row}:C{next_row}", [[an, author_name, author_id]]
+            )
     
     # 5 : shovel系の勘違いに対して
     if message.content.startswith(("!!sh ","!!shg ","!!shr ","!!shc ","!!shm ","!!shy ")):
@@ -1717,7 +1828,6 @@ MIDNIGHT = datetime.time(hour=0, minute=0, second=0, tzinfo=JST)
 
 
 # // MARK: 0:00_loop
-# // MARK: 共通の更新処理関数
 async def execute_daily_reset(trigger_user_id=None):
     """日付更新処理の本体（自動ループ・手動コマンドから共通で呼び出し）"""
     dt_now = datetime.datetime.now(JST)
@@ -1774,15 +1884,50 @@ async def execute_daily_reset(trigger_user_id=None):
             if ch_normal:
                 await ch_normal.send(embed=embed)
 
-    # 3. 3days chat
+    # 3. 3days chat & フォーラム自動投稿
+    FORUM_3CH_ID = 1330817433434587207
     ws_3ch = workbook.worksheet("3ch")
     flag_3ch = ws_3ch.acell("D1").value
 
     if flag_3ch == "DERU":
-        embed = embed_3ch()
-        if ch_an:
-            await ch_an.send(embed=embed)
-        ws_3ch.update_acell("D1", "DENAI2")
+        embed, title, author_id, backNo = embed_3ch()
+
+        if embed:
+            thread_url = None
+
+            # ★ 1. まず先にフォーラムチャンネルへトピックを作成
+            forum_ch = bot.get_channel(FORUM_3CH_ID)
+            if forum_ch and isinstance(forum_ch, discord.ForumChannel):
+
+                # 発案者メッセージの組み立て
+                if author_id:
+                    content_msg = f"発案者：<@{author_id}>"
+                else:
+                    content_msg = "発案者：不明"
+
+                thread_name = f"#{backNo}『{title}』"[:100]
+
+                # スレッド作成（戻り値として created_thread オブジェクトを取得）
+                created_thread = await forum_ch.create_thread(
+                    name=thread_name,
+                    content=content_msg,
+                    embed=embed
+                )
+                
+                # ★ 作成したスレッドへのジャンプURLを取得
+                thread_url = created_thread.message.jump_url if created_thread.message else f"https://discord.com/channels/{forum_ch.guild.id}/{created_thread.id}"
+
+            # ★ 2. 案内チャンネルへ Embed とリンクを送信
+            if ch_an:
+                # Embed 送信
+                await ch_an.send(embed=embed)
+                
+                # 直後にフォーラムへのリンクを送信
+                if thread_url:
+                    await ch_an.send(f"{thread_url}")
+
+            ws_3ch.update_acell("D1", "DENAI2")
+
     elif flag_3ch == "DENAI2":
         ws_3ch.update_acell("D1", "DENAI1")
     elif flag_3ch == "DENAI1":
@@ -1820,20 +1965,30 @@ async def random_talk_task():
 # 3日チャンネル抽選用
 def embed_3ch():
     ws_3ch = workbook.worksheet("3ch")
-    an_list = ws_3ch.col_values(1)  # A列を取得
-    b_list = ws_3ch.col_values(2)  # B列を取得
+    all_rows = ws_3ch.get_all_values()  # 全行一括取得（API節約）
+
+    if len(all_rows) < 2:
+        return None, None, None, None  # 案がない場合
+
     backNo = ws_3ch.acell("B1").value
 
-    # B2以降（インデックス1以降）に "this" が存在するか確認
-    if len(b_list) > 1 and "this" in b_list[1:]:
-        # 2行目以降で最初に "this" がある行番号（1始まり）を取得
-        choice_row = b_list.index("this", 1) + 1
-    else:
-        # "this" がない場合は従来通りランダム抽出
-        choice_row = random.randint(2, len(an_list))
+    # D列（インデックス3）に "this" が設定されている行があるか判定（無ければ従来通りランダム）
+    choice_row_idx = None
+    for idx, row in enumerate(all_rows[1:], start=1):
+        if len(row) > 3 and row[3] == "this":
+            choice_row_idx = idx
+            break
 
-    # 取得済みの A列リストからタイトルを取得（API呼び出しの削減）
-    title = an_list[choice_row - 1]
+    if choice_row_idx is None:
+        choice_row_idx = random.randint(1, len(all_rows) - 1)
+
+    target_row = all_rows[choice_row_idx]
+    title = target_row[0]
+
+    # C列（インデックス2）にユーザーIDが存在するか確認
+    author_id = (
+        target_row[2] if len(target_row) > 2 and target_row[2] else None
+    )
 
     embed = discord.Embed(
         title=":three:3 DAYS TEXT CHANNEL",
@@ -1841,10 +1996,11 @@ def embed_3ch():
         color=0x1E90FF,
     )
 
+    # ナンバリング更新と行削除 (シートの行番号は 1-indexed なので +1)
     ws_3ch.update_acell("B1", int(backNo) + 1)
-    ws_3ch.delete_rows(choice_row)  # 該当行を削除
+    ws_3ch.delete_rows(choice_row_idx + 1)
 
-    return embed
+    return embed, title, author_id, backNo
 
 TOKEN = os.getenv("DISCORD_TOKEN")
 bot.run(TOKEN)
