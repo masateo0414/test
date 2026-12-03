@@ -14,6 +14,7 @@ import func
 import f_shout
 import f_dice
 import f_login
+import f_progress
 import f_reply
 import f_sniper
 import f_slot
@@ -64,6 +65,8 @@ guild = bot.get_guild(1133831716507754536)
 #MasateoのID
 global masateo_id
 masateo_id = 414755451419230208
+PROGRESS_CHANNEL_ID = 1578046735790379080
+progress_send_lock = asyncio.Lock()
 #本当のゲリ
 ch_test_id = 1150788907953299586
 #地下労働施設
@@ -85,6 +88,8 @@ user_achievements = {}
 @bot.event
 async def on_ready():
     print("準備完了")
+    if not progress_task.is_running():
+        progress_task.start()
     try:
         await bot.tree.sync()
         print("tree sync ok")
@@ -1653,9 +1658,28 @@ async def on_message(message):
     if message.author.bot and message.author.id not in ALLOWED_BOT_IDS:
         print(f"❌ 許可されてないBotのメッセージなのでスキップ: {message.author}")
         return
+
+    reply = None
+    if message.author.id == masateo_id and message.channel.id == PROGRESS_CHANNEL_ID:
+        async with progress_send_lock:
+            f_progress.record_response(message.id)
+    if (message.author.id == masateo_id and message.channel.id == PROGRESS_CHANNEL_ID
+            and not message.content.startswith(bot.command_prefix)):
+        reply = f_progress.pause_reply(message.content)
+        if reply:
+            try:
+                f_progress.pause(message.created_at)
+            except OSError as e:
+                print(f"声かけの休止を保存できませんでした: {e}", flush=True)
+                reply = "？よくきこえなかった"
+        else:
+            reply = f_progress.progress_reply(message.content)
+        if reply:
+            await asyncio.sleep(random.uniform(2, 8))
+            await message.channel.send(reply)
     
     # 1 : しゃべる
-    if bot.user in message.mentions:
+    if not reply and bot.user in message.mentions:
         ws_reply = workbook.worksheet("reply")
 
         #特定の言葉に反応する
@@ -1823,7 +1847,7 @@ async def on_command_error(ctx, error):
 
 
 # 日本時間（JST）の深夜0:00:00を定義
-JST = datetime.timezone(datetime.timedelta(hours=9))
+JST = f_progress.JST
 MIDNIGHT = datetime.time(hour=0, minute=0, second=0, tzinfo=JST)
 
 
@@ -1941,6 +1965,40 @@ async def daily_reset_task():
         await execute_daily_reset()
     except Exception as e:
         print(f"0時更新処理 エラー発生: {e}", flush=True)
+
+
+async def send_progress_prompt(due=None):
+    channel = bot.get_channel(PROGRESS_CHANNEL_ID) or await bot.fetch_channel(PROGRESS_CHANNEL_ID)
+    async with progress_send_lock:
+        if due is not None and not f_progress.can_send(due, datetime.datetime.now(JST)):
+            return
+        sent = await channel.send(f"<@{masateo_id}> {random.choice(f_progress.PROMPTS)}")
+        f_progress.record_prompt(sent.id)
+
+
+@bot.command(name="進捗テスト")
+async def progress_test(ctx):
+    if ctx.author.id != masateo_id or ctx.channel.id != PROGRESS_CHANNEL_ID:
+        return
+    try:
+        await send_progress_prompt()
+    except (discord.HTTPException, OSError) as e:
+        print(f"進捗テストを送信できませんでした: {e}", flush=True)
+        await ctx.send("声かけのテスト送信に失敗したよ。")
+
+
+# 初回も送信後もランダムに待ち、接続復帰時は送信直前に作業枠と休止を再確認する。
+@tasks.loop(seconds=0)
+async def progress_task():
+    due = f_progress.next_reminder(datetime.datetime.now(JST))
+    await discord.utils.sleep_until(due)
+    await bot.wait_until_ready()
+    try:
+        if not f_progress.can_send(due, datetime.datetime.now(JST)):
+            return
+        await send_progress_prompt(due)
+    except (discord.HTTPException, OSError) as e:
+        print(f"進捗の声かけを送信できませんでした: {e}", flush=True)
 
 
 # // MARK: 10sec_loop
