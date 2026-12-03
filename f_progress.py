@@ -41,9 +41,11 @@ def record_response(message_id):
     try:
         prompt_id = int(PENDING_FILE.read_text(encoding="ascii"))
     except FileNotFoundError:
-        return
+        return False
     if message_id > prompt_id:
         PENDING_FILE.unlink()
+        return True
+    return False
 
 
 def can_send(due, now):
