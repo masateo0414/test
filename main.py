@@ -1666,10 +1666,11 @@ async def on_message(message):
             answering_prompt = f_progress.record_response(message.id)
     if (message.author.id == masateo_id and message.channel.id == PROGRESS_CHANNEL_ID
             and not message.content.startswith(bot.command_prefix)):
-        reply = f_progress.pause_reply(message.content)
+        until = f_progress.requested_time(message.content, message.created_at)
+        reply = f_progress.pause_reply(message.content, until)
         if reply:
             try:
-                f_progress.pause(message.created_at)
+                f_progress.pause(message.created_at, until)
             except OSError as e:
                 print(f"声かけの休止を保存できませんでした: {e}", flush=True)
                 reply = "？よくきこえなかった"

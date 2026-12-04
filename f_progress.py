@@ -1,12 +1,14 @@
 import random
+import re
 import unicodedata
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
 JST = timezone(timedelta(hours=9))
 PAUSE_FILE = Path(__file__).with_name("progress_paused_date.txt")
 PENDING_FILE = Path(__file__).with_name("progress_pending_message.txt")
+TIME_WORD = re.compile(r"(?<!\d)([01]?\d|2[0-3])時(?!間)(?:([0-5]?\d)分|(?!\d+分))")
 PROMPTS = ("進捗どうですか", "手動いてますか", "今どこまで進みましたか","サボってない？","はたらけ","どう？","どうですか","いい感じ？","順調？","どんなですか","コラ！")
 PROGRESS_WORDS = ("やってる", "やってます", "順調", "いい感じ", "頑張ってる", "がんばってる", "頑張ってます", "そこそこ","まあまあ","それなり")
 ENCOURAGEMENTS = ("OK", "がんばれ～", "いいじゃん", "nice", "了解", "GOOD", "おお", "わかった", "うい", "安心", "やるやん","おー","わお！","お～","いえ～","ナイス","おーっ","いいすね","cool","よしゃー")
@@ -53,20 +55,35 @@ def can_send(due, now):
     if not start <= due <= now < start + timedelta(hours=12) or PENDING_FILE.exists():
         return False
     try:
-        paused_date = PAUSE_FILE.read_text(encoding="utf-8").strip()
+        saved = PAUSE_FILE.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return True
-    return paused_date != start.date().isoformat()
+    if "T" in saved:
+        return due >= datetime.fromisoformat(saved)
+    return saved != start.date().isoformat()
 
 
-def pause(now):
-    # 途中で終了しても、次回起動時に書きかけの日付を読まないようにする。
+def pause(now, until=None):
     temp = PAUSE_FILE.with_suffix(".tmp")
-    temp.write_text(work_start(now).date().isoformat(), encoding="utf-8")
+    end = until if until is not None else work_start(now).date()
+    temp.write_text(end.isoformat(), encoding="utf-8")
     temp.replace(PAUSE_FILE)
 
 
-def pause_reply(content):
+def requested_time(content, now):
+    match = TIME_WORD.search(unicodedata.normalize("NFKC", content))
+    if match is None:
+        return None
+    local = now.astimezone(JST)
+    until = local.replace(hour=int(match[1]), minute=int(match[2] or 0), second=0, microsecond=0)
+    if until < local.replace(second=0, microsecond=0):
+        until += timedelta(days=1)
+    return until
+
+
+def pause_reply(content, until=None):
+    if until is not None:
+        return f"{until.hour}時{until.minute:02d}分まで待つね"
     text = unicodedata.normalize("NFKC", content)
     if any(word in text for word in ("寝る", "ねる", "寝ます", "おやすみ")):
         return random.choice(REPLY)
