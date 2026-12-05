@@ -9,7 +9,7 @@ JST = timezone(timedelta(hours=9))
 PAUSE_FILE = Path(__file__).with_name("progress_paused_date.txt")
 PENDING_FILE = Path(__file__).with_name("progress_pending_message.txt")
 TIME_WORD = re.compile(r"(?<!\d)([01]?\d|2[0-3])時(?!間)(?:([0-5]?\d)分|(?!\d+分))")
-PROMPTS = ("進捗どうですか", "手動いてますか", "今どこまで進みましたか","サボってない？","はたらけ","どう？","どうですか","いい感じ？","順調？","どんなですか","コラ！")
+PROMPTS = ("進捗どうですか", "手動いてますか", "今どこまで進みましたか","サボってない？","はたらけ","どう？","どうですか","いい感じ？","順調？","どんなですか","コラ！","どすか？","ウェイ","ヨイショ","ど～？","いかが？","hey")
 PROGRESS_WORDS = ("やってる", "やってます", "順調", "いい感じ", "頑張ってる", "がんばってる", "頑張ってます", "そこそこ","まあまあ","それなり")
 ENCOURAGEMENTS = ("OK", "がんばれ～", "いいじゃん", "nice", "了解", "GOOD", "おお", "わかった", "うい", "安心", "やるやん","おー","わお！","お～","いえ～","ナイス","おーっ","いいすね","cool","よしゃー")
 ACKNOWLEDGEMENTS = ("わかった", "了解", "おk", "おお", "あい！", "うい","おー","わお","お～","あら～","草","なるほど","ほう","ほえー","あいよ","ま～","ﾏ","フーン","ガハハ")
@@ -83,7 +83,7 @@ def requested_time(content, now):
 
 def pause_reply(content, until=None):
     if until is not None:
-        return f"{until.hour}時{until.minute:02d}分まで待つね"
+        return random.choice(REPLY)
     text = unicodedata.normalize("NFKC", content)
     if any(word in text for word in ("寝る", "ねる", "寝ます", "おやすみ")):
         return random.choice(REPLY)
