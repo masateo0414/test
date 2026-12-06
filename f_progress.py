@@ -2,6 +2,7 @@ import random
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from enum import IntEnum
 from pathlib import Path
 
 
@@ -9,11 +10,22 @@ JST = timezone(timedelta(hours=9))
 PAUSE_FILE = Path(__file__).with_name("progress_paused_date.txt")
 PENDING_FILE = Path(__file__).with_name("progress_pending_message.txt")
 TIME_WORD = re.compile(r"(?<!\d)([01]?\d|2[0-3])時(?!間)(?:([0-5]?\d)分|(?!\d+分))")
-PROMPTS = ("進捗どうですか", "手動いてますか", "今どこまで進みましたか","サボってない？","はたらけ","どう？","どうですか","いい感じ？","順調？","どんなですか","コラ！","どすか？","ウェイ","ヨイショ","ど～？","いかが？","hey")
-PROGRESS_WORDS = ("やってる", "やってます", "順調", "いい感じ", "頑張ってる", "がんばってる", "頑張ってます", "そこそこ","まあまあ","それなり")
-ENCOURAGEMENTS = ("OK", "がんばれ～", "いいじゃん", "nice", "了解", "GOOD", "おお", "わかった", "うい", "安心", "やるやん","おー","わお！","お～","いえ～","ナイス","おーっ","いいすね","cool","よしゃー")
-ACKNOWLEDGEMENTS = ("わかった", "了解", "おk", "おお", "あい！", "うい","おー","わお","お～","あら～","草","なるほど","ほう","ほえー","あいよ","ま～","ﾏ","フーン","ガハハ")
-REPLY = ("わかった", "了解", "おk", "sry", "すまん", "乙","ほいよ","あーい","御意")
+
+
+class MessageColumn(IntEnum):
+    PROMPT = 1
+    ENCOURAGEMENT = 2
+    ACKNOWLEDGEMENT = 3
+    PAUSE = 4
+    PAUSE_ERROR = 5
+
+
+def choose_message(workbook, column):
+    values = workbook.worksheet("progress").col_values(column)
+    phrases = [value.strip() for value in values[1:] if value.strip()]
+    if not phrases:
+        raise ValueError(f"progress シートの第{int(column)}列に文言がありません")
+    return random.choice(phrases)  # 指定された列の2行目以降から、空欄を除いて1件返す
 
 
 def work_start(now):
@@ -81,18 +93,15 @@ def requested_time(content, now):
     return until
 
 
-def pause_reply(content, until=None):
+def reply_column(workbook, content, until=None):
     if until is not None:
-        return random.choice(REPLY)
+        return MessageColumn.PAUSE  # 再開時刻の指定があれば、D列（休止受付）から返す
     text = unicodedata.normalize("NFKC", content)
-    if any(word in text for word in ("寝る", "ねる", "寝ます", "おやすみ")):
-        return random.choice(REPLY)
-    if any(word in text for word in ("無理", "むり", "ムリ", "忙しい", "いそがしい")):
-        return random.choice(REPLY)
-    return None
-
-
-def progress_reply(content):
-    if any(word in content for word in PROGRESS_WORDS):
-        return random.choice(ENCOURAGEMENTS)
-    return random.choice(ACKNOWLEDGEMENTS)
+    columns = workbook.worksheet("progress").get("F2:G", major_dimension="COLUMNS")
+    progress_words = columns[0] if columns else []
+    pause_words = columns[1] if len(columns) > 1 else []
+    if any(unicodedata.normalize("NFKC", word.strip()) in text for word in pause_words if word.strip()):
+        return MessageColumn.PAUSE  # G列の休止語を含む場合は、D列（休止受付）から返す
+    if any(word.strip() in content for word in progress_words if word.strip()):
+        return MessageColumn.ENCOURAGEMENT  # F列の進捗語を含む場合は、B列（進捗報告への返信）から返す
+    return MessageColumn.ACKNOWLEDGEMENT  # どちらにも当てはまらない場合は、C列（通常の返信）から返す

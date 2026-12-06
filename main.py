@@ -1659,31 +1659,36 @@ async def on_message(message):
         print(f"❌ 許可されてないBotのメッセージなのでスキップ: {message.author}")
         return
 
-    reply = None
     answering_prompt = False
-    if message.author.id == masateo_id and message.channel.id == PROGRESS_CHANNEL_ID:
+    progress_channel = message.author.id == masateo_id and message.channel.id == PROGRESS_CHANNEL_ID
+    progress_text = progress_channel and not message.content.startswith(bot.command_prefix)
+    if progress_channel:
         async with progress_send_lock:
-            answering_prompt = f_progress.record_response(message.id)
-    if (message.author.id == masateo_id and message.channel.id == PROGRESS_CHANNEL_ID
-            and not message.content.startswith(bot.command_prefix)):
+            answering_prompt = f_progress.record_response(message.id) and progress_text
+    if progress_text:
         until = f_progress.requested_time(message.content, message.created_at)
-        reply = f_progress.pause_reply(message.content, until)
-        if reply:
+        try:
+            column = await asyncio.to_thread(f_progress.reply_column, workbook, message.content, until)
+        except (gspread.exceptions.GSpreadException, OSError, ValueError) as e:
+            print(f"進捗の判定語を読み込めませんでした: {e}", flush=True)
+            column = None
+        if column == f_progress.MessageColumn.PAUSE:
             try:
                 f_progress.pause(message.created_at, until)
             except OSError as e:
                 print(f"声かけの休止を保存できませんでした: {e}", flush=True)
-                reply = "？よくきこえなかった"
-        elif answering_prompt:
-            reply = f_progress.progress_reply(message.content)
-        if not answering_prompt:
-            reply = None
-        if reply:
-            await asyncio.sleep(random.uniform(2, 8))
-            await message.channel.send(reply)
+                column = f_progress.MessageColumn.PAUSE_ERROR
+        if answering_prompt and column is not None:
+            try:
+                reply = await asyncio.to_thread(f_progress.choose_message, workbook, column)
+            except (gspread.exceptions.GSpreadException, OSError, ValueError) as e:
+                print(f"進捗の返信を読み込めませんでした: {e}", flush=True)
+            else:
+                await asyncio.sleep(random.uniform(2, 8))
+                await message.channel.send(reply)
     
     # 1 : しゃべる
-    if not reply and bot.user in message.mentions:
+    if not answering_prompt and bot.user in message.mentions:
         ws_reply = workbook.worksheet("reply")
 
         #特定の言葉に反応する
@@ -1973,10 +1978,11 @@ async def daily_reset_task():
 
 async def send_progress_prompt(due=None):
     channel = bot.get_channel(PROGRESS_CHANNEL_ID) or await bot.fetch_channel(PROGRESS_CHANNEL_ID)
+    prompt = await asyncio.to_thread(f_progress.choose_message, workbook, f_progress.MessageColumn.PROMPT)
     async with progress_send_lock:
         if due is not None and not f_progress.can_send(due, datetime.datetime.now(JST)):
             return
-        sent = await channel.send(f"<@{masateo_id}> {random.choice(f_progress.PROMPTS)}")
+        sent = await channel.send(f"<@{masateo_id}> {prompt}")
         f_progress.record_prompt(sent.id)
 
 
@@ -1986,7 +1992,7 @@ async def progress_test(ctx):
         return
     try:
         await send_progress_prompt()
-    except (discord.HTTPException, OSError) as e:
+    except (discord.HTTPException, gspread.exceptions.GSpreadException, OSError, ValueError) as e:
         print(f"進捗テストを送信できませんでした: {e}", flush=True)
         await ctx.send("声かけのテスト送信に失敗したよ。")
 
@@ -2001,7 +2007,7 @@ async def progress_task():
         if not f_progress.can_send(due, datetime.datetime.now(JST)):
             return
         await send_progress_prompt(due)
-    except (discord.HTTPException, OSError) as e:
+    except (discord.HTTPException, gspread.exceptions.GSpreadException, OSError, ValueError) as e:
         print(f"進捗の声かけを送信できませんでした: {e}", flush=True)
 
 
